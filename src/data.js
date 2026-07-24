@@ -18,13 +18,18 @@ const toSettings = (r) => ({
   approvalAssumption: Number(r.approval_assumption),
   perDonation: Number(r.per_donation),
   perBloodTest: Number(r.per_blood_test),
+  monthlySupport: Number(r.monthly_support ?? 0),
+  groceriesEstimate: Number(r.groceries_estimate ?? 0),
 });
 const fromSettings = (s) => ({
   start_balance: s.startBalance, tracking_start: s.trackingStart, cycle_start: s.cycleStart,
   approval_assumption: s.approvalAssumption, per_donation: s.perDonation, per_blood_test: s.perBloodTest,
+  monthly_support: s.monthlySupport, groceries_estimate: s.groceriesEstimate,
 });
 const toTier   = (r) => ({ id: r.id, minApproved: r.min_approved, bonus: Number(r.bonus) });
-const toFixed  = (r) => ({ id: r.id, name: r.name, amount: Number(r.amount), dueDay: r.due_day });
+const toFixed  = (r) => ({ id: r.id, name: r.name, amount: Number(r.amount), dueDay: r.due_day,
+                           priority: r.priority ?? 100 });
+const toSplit  = (r) => ({ id: r.id, name: r.name, percent: Number(r.percent), sortOrder: r.sort_order });
 const toDon    = (r) => ({ id: r.id, date: r.donated_on });
 const toPayout = (r) => ({ id: r.id, date: r.paid_on, base: Number(r.base), approved: r.approved,
                            bonus: Number(r.bonus), cycleDonations: r.cycle_donations });
@@ -37,14 +42,18 @@ export function useBudget(userId) {
   const load = useCallback(async () => {
     try {
       await supabase.rpc('seed_budget_defaults');
-      const [settings, tiers, fixed, donations, payouts, spend] = await Promise.all([
+      const [settings, tiers, fixed, donations, payouts, spend, splits] = await Promise.all([
         supabase.from('budget_settings').select('*').single(),
         supabase.from('bonus_tiers').select('*').order('min_approved'),
         supabase.from('fixed_costs').select('*').eq('active', true),
         supabase.from('donations').select('*').order('donated_on'),
         supabase.from('payouts').select('*').order('paid_on'),
         supabase.from('spending').select('*').order('spent_on'),
+        supabase.from('fun_splits').select('*').order('sort_order'),
       ]);
+      /* fun_splits arrived after the first release, so a database that hasn't had
+         the schema re-run yet is missing it. That shouldn't take the app down —
+         the Plan tab just shows nothing to divide until the SQL is run. */
       const bad = [settings, tiers, fixed, donations, payouts, spend].find((r) => r.error);
       if (bad) throw bad.error;
 
@@ -52,12 +61,14 @@ export function useBudget(userId) {
         settings: settings.data
           ? toSettings(settings.data)
           : { startBalance: 0, trackingStart: thisMonth(), cycleStart: today(),
-              approvalAssumption: DEFAULT_APPROVAL, perDonation: 200, perBloodTest: 300 },
+              approvalAssumption: DEFAULT_APPROVAL, perDonation: 200, perBloodTest: 300,
+              monthlySupport: 0, groceriesEstimate: 0 },
         tiers: tiers.data.map(toTier),
         fixed: fixed.data.map(toFixed),
         donations: donations.data.map(toDon),
         payouts: payouts.data.map(toPayout),
         spend: spend.data.map(toSpend),
+        splits: (splits.data ?? []).map(toSplit),
       });
       setError(null);
     } catch (e) {
@@ -133,6 +144,39 @@ export function useBudget(userId) {
     removeFixed: (id) => run(
       (p) => ({ ...p, fixed: p.fixed.filter((f) => f.id !== id) }),
       () => supabase.from('fixed_costs').update({ active: false }).eq('id', id),
+    ),
+
+    /* Reordering rewrites the whole list's priorities, so the order you see
+       is the order stored — no gaps to reason about later. */
+    reorderFixed: (ids) => run(
+      (p) => ({ ...p, fixed: p.fixed.map((f) => ({ ...f, priority: ids.indexOf(f.id) })) }),
+      async () => {
+        for (const [i, id] of ids.entries()) {
+          const { error: e } = await supabase.from('fixed_costs').update({ priority: i }).eq('id', id);
+          if (e) return { error: e };
+        }
+        return {};
+      },
+    ),
+
+    addSplit: async ({ name, percent }) => {
+      const order = state.splits.reduce((a, x) => Math.max(a, x.sortOrder), 0) + 1;
+      const { data, error: e } = await supabase.from('fun_splits')
+        .insert({ user_id: userId, name, percent, sort_order: order }).select().single();
+      if (e) return setError(e.message);
+      setState((p) => ({ ...p, splits: [...p.splits, toSplit(data)] }));
+    },
+    saveSplit: (id, bits) => run(
+      (p) => ({ ...p, splits: p.splits.map((x) => (x.id === id ? { ...x, ...bits } : x)) }),
+      () => supabase.from('fun_splits').update({
+        ...(bits.name !== undefined ? { name: bits.name } : {}),
+        ...(bits.percent !== undefined
+          ? { percent: Math.min(100, Math.max(0, Number(bits.percent) || 0)) } : {}),
+      }).eq('id', id),
+    ),
+    removeSplit: (id) => run(
+      (p) => ({ ...p, splits: p.splits.filter((x) => x.id !== id) }),
+      () => supabase.from('fun_splits').delete().eq('id', id),
     ),
 
     addSpend: async ({ amount, note }) => {

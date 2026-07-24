@@ -22,6 +22,12 @@ create table if not exists public.budget_settings (
   updated_at          timestamptz   not null default now()
 );
 
+-- Added later: money that arrives on a schedule rather than by event, and the
+-- rough grocery envelope. Both feed the waterfall on the Plan tab.
+alter table public.budget_settings
+  add column if not exists monthly_support    numeric(12,2) not null default 0,
+  add column if not exists groceries_estimate numeric(12,2) not null default 0;
+
 -- ── bonus ladder lives in data, not in code, so rates can change ──
 create table if not exists public.bonus_tiers (
   id           uuid primary key default gen_random_uuid(),
@@ -41,6 +47,11 @@ create table if not exists public.fixed_costs (
   active     boolean not null default true,
   created_at timestamptz not null default now()
 );
+
+-- The order needs get filled in the waterfall. Lower goes first; ties fall back
+-- to due_day, so an untouched setup still fills in the order money leaves.
+alter table public.fixed_costs
+  add column if not exists priority smallint not null default 100;
 
 -- ── one row per donation ──────────────────────────────────────────
 create table if not exists public.donations (
@@ -74,11 +85,24 @@ create table if not exists public.spending (
   created_at timestamptz not null default now()
 );
 
+-- ── how whatever survives the needs gets divided ──────────────────
+--  Percentages of the leftover, not fixed amounts, so the split holds
+--  its shape whether the month was good or thin.
+create table if not exists public.fun_splits (
+  id         uuid primary key default gen_random_uuid(),
+  user_id    uuid not null references auth.users(id) on delete cascade,
+  name       text not null,
+  percent    numeric(5,2) not null default 0 check (percent between 0 and 100),
+  sort_order smallint not null default 100,
+  created_at timestamptz not null default now()
+);
+
 -- ── indexes ───────────────────────────────────────────────────────
 create index if not exists donations_user_date_idx on public.donations   (user_id, donated_on desc);
 create index if not exists payouts_user_date_idx   on public.payouts     (user_id, paid_on desc);
 create index if not exists spending_user_date_idx  on public.spending    (user_id, spent_on desc);
 create index if not exists fixed_user_idx          on public.fixed_costs (user_id) where active;
+create index if not exists fun_splits_user_idx     on public.fun_splits  (user_id, sort_order);
 
 -- ── keep updated_at honest ────────────────────────────────────────
 create or replace function public.touch_updated_at()
@@ -99,7 +123,7 @@ do $rls$
 declare t text;
 begin
   foreach t in array array['budget_settings','bonus_tiers','fixed_costs',
-                           'donations','payouts','spending']
+                           'donations','payouts','spending','fun_splits']
   loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists own_rows on public.%I', t);
@@ -139,6 +163,13 @@ begin
            (uid, 'Insurance', 0, 1),
            (uid, 'Bills', 0, 5),
            (uid, 'Subscriptions', 0, 15);
+  end if;
+
+  if not exists (select 1 from public.fun_splits where user_id = uid) then
+    insert into public.fun_splits (user_id, name, percent, sort_order)
+    values (uid, 'Savings', 40, 1),
+           (uid, 'Eating out', 30, 2),
+           (uid, 'Hobbies', 30, 3);
   end if;
 end;
 $seed$;

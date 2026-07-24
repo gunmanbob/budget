@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo } from 'react';
 import { supabase, configured, useBudget } from './data';
 import Auth from './Auth';
-import { C, SANS, MONO, kr, today, prettyDate, ordinal, MONTHS, derive } from './lib';
-import { Card, Eyebrow, Figure, Btn, Field, Row, Key, TierLadder, MonthStrip } from './ui';
+import { C, SANS, MONO, kr, fmt, today, prettyDate, ordinal, MONTHS, derive, MAX_SPLITS } from './lib';
+import { Card, Eyebrow, Figure, Btn, Field, Row, Key, TierLadder, MonthStrip,
+         Waterfall, SplitBar } from './ui';
 
 export default function App() {
   const [session, setSession] = useState(undefined);
@@ -52,7 +53,8 @@ function Shell({ userId, email }) {
 
   if (!state || !m) return <Muted>Loading your figures…</Muted>;
 
-  const tabs = [['overview','Overview'],['income','Income'],['costs','Costs'],['setup','Setup']];
+  const tabs = [['overview','Overview'],['plan','Plan'],['income','Income'],
+                ['costs','Costs'],['setup','Setup']];
 
   return (
     <>
@@ -72,6 +74,7 @@ function Shell({ userId, email }) {
       )}
 
       {tab === 'overview' && <Overview s={state} m={m} />}
+      {tab === 'plan'     && <Plan     s={state} m={m} api={api} />}
       {tab === 'income'   && <Income   s={state} m={m} api={api} />}
       {tab === 'costs'    && <Costs    s={state} m={m} api={api} />}
       {tab === 'setup'    && <Setup    s={state} m={m} api={api} />}
@@ -158,6 +161,7 @@ function Overview({ s, m }) {
       <Card>
         <Eyebrow>This month</Eyebrow>
         <Row left="Carried in from last month" right={kr(m.carry)} />
+        {m.support > 0 && <Row left="Support from your parents" right={`+ ${kr(m.support)}`} tone={C.gain} />}
         <Row left={`Donations logged (${m.dThis})`} right={`+ ${kr(m.dThis * s.settings.perDonation)}`} tone={C.gain} />
         <Row left="Fixed costs paid so far" right={`- ${kr(m.dueSoFar)}`} />
         <Row left="Spent on everything else" right={`- ${kr(m.spentThis)}`} />
@@ -170,17 +174,175 @@ function Overview({ s, m }) {
 
       <Card>
         <Eyebrow>Does a normal month stand up on its own?</Eyebrow>
-        <Row left="Donations, typical month" sub={`${m.perMonth.toFixed(1)} per month so far`} right={kr(m.steadyIncome)} />
+        <Row left="Support from your parents" right={kr(m.support)} />
+        <Row left="Donations, typical month" sub={`${m.perMonth.toFixed(1)} per month so far`}
+             right={kr(m.steadyIncome - m.support)} />
         <Row left="Payout, spread over 3 months" right={kr(m.bufferMid / 3)} tone={C.proj} />
         <Row left="Fixed costs" right={`- ${kr(m.fixedMonthly)}`} />
         <div style={{ paddingTop: 12, font: `400 11px/1.6 ${SANS}`, color: C.mute }}>
           {m.steadyIncome >= m.fixedMonthly
-            ? <>Donations alone cover your fixed costs. The quarterly payout is genuinely spare money.</>
-            : <>Donations alone cover <strong style={{ color: C.ink }}>{kr(m.steadyIncome)}</strong> of{' '}
+            ? <>Support and donations together cover your fixed costs. The quarterly payout is
+               genuinely spare money.</>
+            : <>Support and donations cover <strong style={{ color: C.ink }}>{kr(m.steadyIncome)}</strong> of{' '}
                <strong style={{ color: C.ink }}>{kr(m.fixedMonthly)}</strong> in fixed costs. The rest leans on a payout
                you can't predict — worth keeping about{' '}
                <strong style={{ color: C.ink }}>{kr(Math.max(0, (m.fixedMonthly - m.steadyIncome) * 3))}</strong> in reserve.</>}
         </div>
+      </Card>
+    </>
+  );
+}
+
+/* ── plan ──────────────────────────────────────────────────── */
+
+function Plan({ s, m, api }) {
+  const w = m.wf;
+  const [name, setName] = useState('');
+  const [pct, setPct] = useState('');
+  const [draft, setDraft] = useState({});
+
+  const val = (x, k) => (draft[x.id]?.[k] ?? x[k]);
+  const edit = (id, k, v) => setDraft((d) => ({ ...d, [id]: { ...d[id], [k]: v } }));
+  const commit = (x, k) => {
+    const v = draft[x.id]?.[k];
+    if (v === undefined || v === x[k]) return;
+    api.saveSplit(x.id, { [k]: k === 'percent' ? Number(v) || 0 : v });
+  };
+
+  const add = () => {
+    if (!name.trim() || w.parts.length >= MAX_SPLITS) return;
+    api.addSplit({ name: name.trim(), percent: Number(pct) || 0 });
+    setName(''); setPct('');
+  };
+
+  /* Only the real fixed costs can be reordered; the grocery estimate is not a
+     bill and always sits last, just before whatever is left becomes fun. */
+  const fixedIds = w.stages.filter((x) => x.kind === 'fixed').map((x) => x.id);
+  const move = (id, dir) => {
+    const i = fixedIds.indexOf(id), j = i + dir;
+    if (i < 0 || j < 0 || j >= fixedIds.length) return;
+    const next = [...fixedIds];
+    [next[i], next[j]] = [next[j], next[i]];
+    api.reorderFixed(next);
+  };
+
+  return (
+    <>
+      <Card>
+        <Eyebrow>Where this month's money goes</Eyebrow>
+        <Waterfall wf={w} />
+        <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap',
+                      font: `400 10px/1.6 ${SANS}`, color: C.mute, margin: '10px 0 16px' }}>
+          <Key color={C.gain} label="In" value={kr(w.income)} />
+          <Key color={C.ink}  label="To needs" value={kr(w.income - w.fun)} />
+          <Key color={C.proj} label="Left over" value={kr(w.fun)} />
+        </div>
+        <Row left="From your parents" sub="every month, automatically" right={`+ ${kr(w.support)}`}
+             tone={C.gain} />
+        <Row left={`Donations logged (${m.dThis})`} right={`+ ${kr(w.fromDonations)}`} tone={C.gain} />
+        {w.fromPayouts > 0 && <Row left="Blood test payout" right={`+ ${kr(w.fromPayouts)}`} tone={C.gain} />}
+        <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: 12 }}>
+          <span style={{ font: `500 12px/1 ${SANS}`, color: C.ink }}>Money in this month</span>
+          <Figure value={kr(w.income)} size={15} weight={600} />
+        </div>
+      </Card>
+
+      <Card>
+        <Eyebrow>Needs, in the order they get filled</Eyebrow>
+        <div style={{ font: `400 11px/1.6 ${SANS}`, color: C.mute, marginBottom: 14 }}>
+          Each one fills completely before the next sees anything. Move a row up to
+          protect it when a month comes up short.
+        </div>
+        {w.stages.map((st) => (
+          <div key={st.id} style={{ display: 'flex', alignItems: 'baseline', gap: 10,
+                                    padding: '9px 0', borderBottom: `1px solid ${C.line}` }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ font: `400 13px/1.3 ${SANS}`, color: C.ink, overflow: 'hidden',
+                            textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {st.name}
+                {st.kind === 'estimate' && (
+                  <span style={{ font: `400 10px ${SANS}`, color: C.faint }}> · estimate</span>
+                )}
+              </div>
+              {st.short > 0 && (
+                <div style={{ font: `400 10px/1.3 ${SANS}`, color: C.alert, marginTop: 2 }}>
+                  {kr(st.short)} short
+                </div>
+              )}
+            </div>
+            <div style={{ font: `500 13px/1 ${MONO}`, color: st.short > 0 ? C.alert : C.ink,
+                          fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>{kr(st.amount)}</div>
+            {st.kind === 'fixed' ? (
+              <span style={{ display: 'flex', flexShrink: 0 }}>
+                <Btn variant="ghost" onClick={() => move(st.id, -1)} title="Fill this earlier"
+                     style={{ fontSize: 13, lineHeight: 1, padding: '4px 5px' }}>↑</Btn>
+                <Btn variant="ghost" onClick={() => move(st.id, 1)} title="Fill this later"
+                     style={{ fontSize: 13, lineHeight: 1, padding: '4px 5px' }}>↓</Btn>
+              </span>
+            ) : <span style={{ width: 46, flexShrink: 0 }} />}
+          </div>
+        ))}
+        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '14px 0 0' }}>
+          <span style={{ font: `500 12px/1 ${SANS}`, color: C.ink }}>Needs altogether</span>
+          <Figure value={kr(w.needsTotal)} size={15} weight={600}
+                  tone={w.shortfall > 0 ? C.alert : C.ink} />
+        </div>
+        {w.shortfall > 0 && (
+          <div style={{ font: `400 11px/1.6 ${SANS}`, color: C.alert, marginTop: 12 }}>
+            This month's income is <strong>{kr(w.shortfall)}</strong> short of covering your needs,
+            so the bottom of the list goes unfunded and there is nothing to divide. Savings have to
+            cover the gap — or something in the list has to give.
+          </div>
+        )}
+      </Card>
+
+      <Card>
+        <Eyebrow tone={C.proj}>The fun fund — what's left to divide</Eyebrow>
+        <Figure value={kr(w.fun)} size={34} weight={600} tone={w.fun > 0 ? C.proj : C.mute} />
+        <SplitBar parts={w.parts} unclaimed={w.unclaimed} empty={w.fun <= 0} />
+        {w.fun <= 0 && (
+          <div style={{ font: `400 11px/1.6 ${SANS}`, color: C.mute, marginBottom: 4 }}>
+            Nothing reaches the bottom this month, so every share below is worth nothing yet.
+            The percentages still stand — they'll divide whatever a better month leaves.
+          </div>
+        )}
+        {w.parts.map((p) => (
+          <div key={p.id} style={{ display: 'flex', gap: 10, alignItems: 'flex-end',
+                                   padding: '7px 0', borderBottom: `1px solid ${C.line}` }}>
+            <span style={{ width: 9, height: 9, borderRadius: 1, background: p.tone,
+                           flexShrink: 0, marginBottom: 7 }} />
+            <Field type="text" value={val(p, 'name')} onChange={(v) => edit(p.id, 'name', v)}
+                   onBlur={() => commit(p, 'name')} />
+            <Field value={val(p, 'percent')} onChange={(v) => edit(p.id, 'percent', v)}
+                   onBlur={() => commit(p, 'percent')} suffix="%" width="72px" />
+            <span style={{ font: `500 13px/1 ${MONO}`, color: C.ink, width: 78, textAlign: 'right',
+                           flexShrink: 0, marginBottom: 7, fontVariantNumeric: 'tabular-nums' }}>
+              {kr(p.amount)}
+            </span>
+            <Btn variant="ghost" onClick={() => api.removeSplit(p.id)} title="Remove"
+                 style={{ fontSize: 15, lineHeight: 1, paddingBottom: 6 }}>x</Btn>
+          </div>
+        ))}
+
+        <div style={{ font: `400 11px/1.6 ${SANS}`, color: w.pctSum > 100 ? C.alert : C.mute,
+                      padding: '12px 0 16px' }}>
+          {w.pctSum > 100
+            ? <>Your splits add up to <strong>{fmt(w.pctSum)}%</strong> — more than there is.
+               Trim {fmt(w.pctSum - 100)}% somewhere.</>
+            : w.unclaimed > 0
+              ? <><strong style={{ color: C.ink }}>{fmt(w.unclaimed)}%</strong> ({kr(w.unclaimedAmount)})
+                 is still unassigned — the hatched slice above.</>
+              : <>Every krone of the leftover has a home.</>}
+        </div>
+
+        {w.parts.length < MAX_SPLITS && (
+          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end' }}>
+            <Field label="Add a split" type="text" value={name} onChange={setName}
+                   placeholder="Travel, guitar…" />
+            <Field label="Share" value={pct} onChange={setPct} suffix="%" width="72px" />
+            <Btn onClick={add} style={{ padding: '9px 12px' }}>Add</Btn>
+          </div>
+        )}
       </Card>
     </>
   );
@@ -430,6 +592,23 @@ function Setup({ s, m, api }) {
             The guess is currently unused — projections run on your measured {Math.round(m.observed * 100)}% instead.
           </div>
         )}
+      </Card>
+
+      <Card>
+        <Eyebrow>Money you can count on</Eyebrow>
+        <div style={{ font: `400 11px/1.6 ${SANS}`, color: C.mute, marginBottom: 16 }}>
+          Support arrives every month on its own, so the app counts it without you logging
+          anything. The grocery figure is a rough envelope, not a bill — it reserves the money
+          on the Plan tab so the fun fund isn't quietly spending it.
+        </div>
+        <div style={{ display: 'flex', gap: 14 }}>
+          <Field label="Monthly support" value={v('monthlySupport')}
+                 onChange={(x) => setD({ ...d, monthlySupport: x })}
+                 onBlur={() => commitVal('monthlySupport', (x) => Number(x) || 0)} suffix="kr" />
+          <Field label="Groceries, monthly" value={v('groceriesEstimate')}
+                 onChange={(x) => setD({ ...d, groceriesEstimate: x })}
+                 onBlur={() => commitVal('groceriesEstimate', (x) => Number(x) || 0)} suffix="kr" />
+        </div>
       </Card>
 
       <Card>

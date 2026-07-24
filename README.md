@@ -77,5 +77,20 @@ npm run dev
 - **Approval rate** — starts as a guess, then switches to your own measured rate
   once you've logged a couple of payouts.
 
+## The Plan tab
+
+Everything arriving this month — the monthly support, donations, any payout —
+pours into a waterfall and fills your needs in order. Each need is filled
+completely before the next one sees anything, which is what actually happens
+when money is tight: rent doesn't get 80% paid.
+
+Whatever survives to the bottom is the **fun fund**, divided by percentages
+rather than fixed amounts, so the split keeps its shape whether the month was
+good or thin. Reorder needs with the arrows to decide what gets protected when
+a month comes up short; a need that can't be covered shows the gap in red.
+
+Groceries sit in that list as an *estimate* rather than a bill — it reserves
+the money so the fun fund isn't quietly spending your food budget.
+
 Rates and bonus tiers live in the database, not the code, so changing one is a
 data edit rather than a deploy.

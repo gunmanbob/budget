@@ -74,6 +74,80 @@ export const Key = ({ color, label, value, outline, hatch }) => (
   </span>
 );
 
+/* The waterfall. Income stands full height on the left, each need takes its
+   bite, and what survives is the fun fund on the right. Every bar floats
+   between the running totals either side of it, so a bar's height is exactly
+   what that need costs — the steps you see are the money leaving. */
+export function Waterfall({ wf }) {
+  const W = 360, H = 170, padT = 16, padB = 30, padX = 6;
+  const { income, stages, fun } = wf;
+  const top = Math.max(income, 1);
+
+  const bars = [
+    { key: 'in', label: 'In', lo: 0, hi: income, tone: C.gain, end: income },
+    ...stages.map((s) => ({
+      key: s.id, label: s.name, lo: s.after, hi: s.before, end: s.after,
+      tone: s.short > 0 ? C.alert : C.ink,
+    })),
+    { key: 'fun', label: 'Fun', lo: 0, hi: fun, tone: C.proj, end: fun },
+  ];
+
+  const slot = (W - padX * 2) / bars.length;
+  const bw = Math.min(24, slot * 0.56);
+  const y = (v) => padT + (1 - Math.max(0, v) / top) * (H - padT - padB);
+  const cx = (i) => padX + slot * (i + 0.5);
+  const clip = (t) => (t.length > 7 ? `${t.slice(0, 6)}…` : t);
+
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{ display: 'block', overflow: 'visible' }}
+         role="img" aria-label={`Waterfall: ${fmt(income)} kr in, ${stages.length} needs taken off,`
+                               + ` ${fmt(fun)} kr left over`}>
+      <line x1={padX} y1={y(0)} x2={W - padX} y2={y(0)} stroke={C.line} strokeWidth="1" />
+      {bars.slice(0, -1).map((b, i) => (
+        <line key={`c${b.key}`} x1={cx(i) + bw / 2} y1={y(b.end)} x2={cx(i + 1) - bw / 2} y2={y(b.end)}
+              stroke={C.line} strokeWidth="1" strokeDasharray="2 2" />
+      ))}
+      {bars.map((b, i) => (
+        <g key={b.key}>
+          <rect x={cx(i) - bw / 2} y={y(b.hi)} width={bw} height={Math.max(1.5, y(b.lo) - y(b.hi))}
+                fill={b.tone} rx="1" />
+          <text x={cx(i)} y={y(b.hi) - 5} textAnchor="middle"
+                style={{ font: `500 8px ${MONO}`, fill: C.mute }}>{fmt(b.hi - b.lo)}</text>
+          <text x={cx(i)} y={H - 15} textAnchor="middle"
+                style={{ font: `400 8.5px ${SANS}`, fill: C.mute }}>{clip(b.label)}</text>
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+/* Proportional bar for the fun-fund split. Segments are separated by a sliver
+   of surface so neighbouring colours never touch, and anything you haven't
+   assigned shows as hatching rather than quietly vanishing. */
+export const SplitBar = ({ parts, unclaimed, empty }) => {
+  const hatch = {
+    background: `repeating-linear-gradient(45deg, ${C.line} 0 3px, ${C.card} 3px 6px)`,
+    border: `1px solid ${C.line}`, borderRadius: 1, boxSizing: 'border-box',
+  };
+  return (
+    <div style={{ display: 'flex', gap: 2, height: 22, margin: '14px 0 16px' }}>
+      {/* With nothing left over the shares are still real, but the money isn't —
+          so the bar goes flat rather than showing colour for zero kroner. */}
+      {empty ? <div style={{ flex: 1, ...hatch }} /> : (
+        <>
+          {parts.filter((p) => p.percent > 0).map((p) => (
+            <div key={p.id} title={`${p.name} — ${p.percent}%`}
+                 style={{ flex: `${p.percent} 0 0`, background: p.tone, borderRadius: 1 }} />
+          ))}
+          {unclaimed > 0 && (
+            <div title={`Unassigned — ${unclaimed}%`} style={{ flex: `${unclaimed} 0 0`, ...hatch }} />
+          )}
+        </>
+      )}
+    </div>
+  );
+};
+
 /* The tier ladder, drawn to scale so the size of each cliff is visible. */
 export function TierLadder({ tiers, projected, ceiling }) {
   const W = 360, H = 132, padL = 6, padR = 6, padT = 14, padB = 22;
